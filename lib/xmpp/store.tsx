@@ -390,7 +390,7 @@ export function ChatProvider({ session, children }: { session: OperatorSession; 
             toast('error', 'XMPP authentication failed', 'Check the operator credentials.');
           } else if (status === S.CONNFAIL || status === S.CONNTIMEOUT) {
             setXmpp('error');
-            toast('error', 'Could not reach the XMPP server', `Is ${process.env.NEXT_PUBLIC_XMXX_WS_URL ?? 'ws://xmpp.localtest.me:8080/ws/websocket'} running?`);
+            toast('error', 'Could not reach the XMPP server', `Is ${process.env.NEXT_PUBLIC_XMXX_WS_URL ?? 'ws://xmpp.localtest.me:8080/websocket'} running?`);
           } else if (status === S.DISCONNECTED) {
             setXmpp('offline');
           } else if (status === S.CONNECTING || status === S.RECONNECTING) {
