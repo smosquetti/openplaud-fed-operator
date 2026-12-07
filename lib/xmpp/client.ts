@@ -12,7 +12,7 @@ import { $iq, $msg, $pres, Strophe } from 'strophe.js';
 
 const DOMAIN = process.env.NEXT_PUBLIC_XMPP_DOMAIN ?? 'localhost';
 export const MUC_SERVICE = process.env.NEXT_PUBLIC_XMPP_SERVICE ?? 'conference';
-const WS_URL = process.env.NEXT_PUBLIC_XMPP_WS_URL ?? 'ws://localhost:5280/websocket';
+const WS_URL = process.env.NEXT_PUBLIC_XMPP_WS_URL ?? 'ws://xmpp.localtest.me:8080/ws/websocket';
 
 const { CONNECTED, CONNFAIL, AUTHFAIL, CONNTIMEOUT, ERROR, DISCONNECTED, CONNECTING, RECONNECTING } =
   Strophe.Status;
