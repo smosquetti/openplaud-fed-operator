@@ -95,9 +95,11 @@
   5. Card click → ChatWindow right of panel: history + composer + "Accept call".
   6. Accept call: POST /chatroom/join {operatorId,groupId,room} + MUC join → other operators outcast
      → 1:1. Windows: multiple open, draggable, minimize to bottom Dock.
-  7. Transfer (TransferDialog): candidates = GET /groups/{groupId}/operators minus self (the
-     mucsub list is NOT a usable source post-join — outcast drops subscriptions, see RESOLVED
-     below) → POST /chatroom/transfer {room, operatorId:toId, previousOperatorId:me, service}.
+  7. Transfer (TransferDialog): candidates = GET /groups/{groupId}/operators minus self,
+     further filtered to operators currently occupying the group's persistent MUC room (online
+     presence — see RESOLVED "transfer to offline operator" below; the mucsub list is NOT a
+     usable source post-join — outcast drops subscriptions) → POST /chatroom/transfer
+     {room, operatorId:toId, previousOperatorId:me, service}.
 - Strophe library: npm package `strophe.js` — NOT `strophe`.
 - Verify end-to-end with stevanmosquetti@localhost / 12345678 before calling it done — DONE
   2026-11-03 (accept → reply → transfer → post-transfer MucSub to secondop, see RESOLVED below).
@@ -235,6 +237,46 @@
   3. customer side: e2e-customer.js `RESULT gotOperatorReply: true` (exit 0).
 - Re-check: `npx tsc --noEmit` exit 0; `npm run lint` = 2 problems (exit 1, intentional).
 
+### RESOLVED — transfer to offline operator: MUC-presence online filter (2026-12-24)
+- SYMPTOM (user report): "chat transfer is not working, also you shouldn't be able to select
+  an operator to transfer to who's offline, so check the online status of operators and don't
+  include offline operators in the transfer menu."
+- APPROACH (user-directed): "if the operators join every persistent MUC room associated with
+  their operator groups on login then all operators will receive update on the presence of
+  every other online operator of the same group." Refined by user: group rooms are presence
+  channels ONLY — they never carry chat ("you shouldn't care about how pretty the operator
+  Nick looks, just how accurate it is") → occupy them as the xmppUser; temp customer rooms
+  keep the display-name nick (customers must see the name).
+- REJECTED: roster-based 1:1 presence (first attempt). Roster-IQ add returns
+  `subscription="none"`, sends NO subscribe request to the target, and pushes NO presence —
+  even with auto-approve (strophe-test/presence-probe.js, presence-probe-autoapprove.js,
+  presence-debug.js, live stanza logs). ejabberd build behavior, not a code bug.
+  `subscribeUserPresence` removed from client.ts.
+- IMPLEMENTATION (lib/xmpp/client.ts, lib/xmpp/store.tsx):
+  - store.tsx `joinGroupRooms()` on CONNECTED (alongside subscribeGroups()): mucJoin each
+    group's persistent room as `myLocal` (xmppUser). Cleanup: mucLeave each group room as
+    `myLocal` before disconnect so peers observe the offline transition promptly.
+  - store.tsx `handlePresence`: group-room occupant presence updates
+    `groupOccupantsRef[room]` (Set of nicks — add on no-type, delete on type='unavailable');
+    group rooms short-circuit there (no RoomState required, no system rows). 1:1 presence
+    branch removed (not tracked).
+  - store.tsx `loadCandidates`: GET /groups/{groupId}/operators minus self, further filtered
+    to `groupOccupantsRef[<group's room>].has(o.xmppUser)` (fail closed — never observed =
+    offline, so a call is never handed to an unreachable operator).
+  - MucSub group-room subscribe nick switched myNick → myLocal (mirrors the occupant nick;
+    harmless either way — this build routes MucSub pushes to the bare JID even for
+    non-occupants, see test-flow.js).
+- VERIFIED live (strophe-test/muc-presence-test.js, backendsupportteam@conference, nicks =
+  xmppUser as in the app): RESULT opSawOp2Join: true / op2SawInitialList: true /
+  opSawOp2Leave: true — op receives secondop's occupant presence when op2 joins, op2
+  receives the initial occupant list (incl. stevanmosquetti) on join, op receives
+  type='unavailable' when op2 leaves.
+- Re-check: `npx tsc --noEmit` exit 0; `npx eslint lib/xmpp/store.tsx lib/xmpp/client.ts`
+  exit 0.
+- BROWSER E2E pending (needs an accepted call + two operator sessions): transfer menu
+  lists the other same-group operator while they are connected and excludes them once
+  signed out.
+
 ## How to resume (shortest path) — updated 2026-11-03
 1. `docker exec ejabberd ejabberdctl status` → expect running; if down, use deploy procedure above.
 2. Transport + full stanza flow VERIFIED in Node (strophe-test/test-operator-flow.js, PASSED).
@@ -278,6 +320,13 @@
    OFFLINE (fonts.googleapis.com does not resolve, HTTP 000). The earlier "clean build" was
    when the network was up. Unrelated to the MUC edits (tsc exit 0; code live-verified in
    the dev server + browser E2E). Re-run `npx next build` only once the host has internet.
+6. [DONE] Transfer online filter — MUC-presence approach (roster rejected; operators occupy
+   their group rooms as their xmppUser; transfer candidates filtered to occupants). See
+   RESOLVED "transfer to offline operator: MUC-presence online filter" above; live-verified
+   in strophe-test/muc-presence-test.js (all three RESULT flags true).
+7. [OPEN] Browser E2E of the transfer menu (online same-group operator listed / offline
+   excluded) — needs an accepted call + two operator sessions; the XMPP mechanism itself is
+   live-verified (item 6).
 
 IMPORTANT: Keep this file (spec.txt) updated with your progress.
 

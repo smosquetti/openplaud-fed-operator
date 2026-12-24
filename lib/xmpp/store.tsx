@@ -145,11 +145,19 @@ export function ChatProvider({ session, children }: { session: OperatorSession; 
   const timersRef = useRef<Record<string, number>>({});
   const notifiedRef = useRef<Set<string>>(new Set());
   const operatorsRef = useRef<Operator[] | null>(null);
+  // Occupant nicks currently in each group's persistent MUC room, keyed by
+  // room name. Operators occupy their group rooms as their xmppUser (see
+  // joinGroupRooms below), so a nick in the set answers "is that operator
+  // online". Never observed = offline (fail closed — a call is never handed
+  // to an operator we have no evidence is reachable).
+  const groupOccupantsRef = useRef<Record<string, Set<string>>>({});
 
   const myLocal = localpartOf(session.username);
   const myDomain = session.username.includes('@')
     ? session.username.split('@')[1]
     : (process.env.NEXT_PUBLIC_XMXX_DOMAIN ?? process.env.NEXT_PUBLIC_XMPP_DOMAIN ?? 'localhost');
+  // Display nick for CUSTOMER-facing (temp) rooms and 1:1 chat. Group rooms
+  // are presence channels only, so they use the bare xmppUser instead.
   const myNick = session.operatorName || myLocal;
 
   /* ---------------- room state helpers (ref + state mirror) ---------------- */
@@ -319,11 +327,28 @@ export function ChatProvider({ session, children }: { session: OperatorSession; 
     (st: Element) => {
       const from = st.getAttribute('from') ?? '';
       const at = from.indexOf('@');
-      if (at <= 0 || from.slice(at + 1).split('/')[0] !== SERVICE) return;
+      if (at <= 0) return;
+      const domain = from.slice(at + 1).split('/')[0];
+      const type = st.getAttribute('type') ?? '';
+
+      if (domain !== SERVICE) return; // 1:1 presence — not tracked
+
       const room = from.slice(0, at);
       const nick = nickOfLocal(from);
       if (!nick) return; // MUC service / room presence (caps, close) — not an occupant event
-      const type = st.getAttribute('type') ?? '';
+
+      // Group rooms are pure presence channels: every operator occupies their
+      // group rooms as their xmppUser, and MUC broadcasts each occupant's
+      // join (no type) / leave (type='unavailable') to all occupants — so
+      // the occupant set is the authoritative "who is online" list.
+      if (groupsRef.current.some((g) => g.room === room)) {
+        const set = groupOccupantsRef.current[room] ?? new Set<string>();
+        if (type === 'unavailable') set.delete(nick);
+        else set.add(nick);
+        groupOccupantsRef.current[room] = set;
+        return;
+      }
+
       const r = roomsRef.current[room];
       if (!r) return;
 
@@ -374,8 +399,21 @@ export function ChatProvider({ session, children }: { session: OperatorSession; 
 
       const subscribeGroups = () => {
         for (const g of groupsRef.current) {
-          const p = clientRef.current?.mucSubscribe(`${g.room}@${g.service || SERVICE}`, myNick);
+          // MucSub nick mirrors the group-room occupant nick (xmppUser).
+          const p = clientRef.current?.mucSubscribe(`${g.room}@${g.service || SERVICE}`, myLocal);
           if (p) void p.catch(() => {});
+        }
+      };
+
+      // Join every group's persistent MUC room as an occupant. Group rooms
+      // are presence channels only (no chat): MUC broadcasts each occupant's
+      // join/leave to all occupants, so every operator learns which group
+      // peers are online — the source for the transfer candidate filter.
+      // The occupant nick is the xmppUser: exact, unique, and mappable back
+      // to the operator (display names are irrelevant for a non-chat room).
+      const joinGroupRooms = () => {
+        for (const g of groupsRef.current) {
+          clientRef.current?.mucJoin(`${g.room}@${g.service || SERVICE}`, myLocal);
         }
       };
 
@@ -385,6 +423,7 @@ export function ChatProvider({ session, children }: { session: OperatorSession; 
             setXmpp('connected');
             clientRef.current?.sendPresence();
             subscribeGroups();
+            joinGroupRooms();
           } else if (status === S.AUTHFAIL || status === S.ERROR) {
             setXmpp('error');
             toast('error', 'XMPP authentication failed', 'Check the operator credentials.');
@@ -436,7 +475,14 @@ export function ChatProvider({ session, children }: { session: OperatorSession; 
     return () => {
       disposed = true;
       for (const t of Object.values(timers)) window.clearTimeout(t);
-      if (clientRef.current) clientRef.current.flush();
+      if (clientRef.current) {
+        // Leave the group presence rooms first so peers observe the operator
+        // going offline before the connection drops.
+        for (const g of groupsRef.current) {
+          clientRef.current.mucLeave(`${g.room}@${g.service || SERVICE}`, myLocal);
+        }
+        clientRef.current.flush();
+      }
       clientRef.current = null;
       client?.disconnect();
     };
@@ -657,10 +703,18 @@ export function ChatProvider({ session, children }: { session: OperatorSession; 
       // self + customer remain. The spec's candidate source is the group's
       // operator list instead — the temp room name's last segment is the
       // group UUID, which resolves via GET /groups/{groupId}/operators.
+      // Candidates are further filtered to operators currently occupying
+      // the group's persistent MUC room (they occupy it as their xmppUser,
+      // see joinGroupRooms / handlePresence): handing a call to an offline
+      // operator leaves it with nobody reachable, so they are not offered
+      // as transfer targets.
+      const group = groupsRef.current.find((x) => x.id === r.groupId);
+      const occupants = group ? groupOccupantsRef.current[group.room] : undefined;
       const res = await apiFetch<Operator[]>(`/groups/${r.groupId}/operators`);
       if (!res.ok || !res.data) return [];
       return res.data
         .filter((o) => o.id !== session.operatorId)
+        .filter((o) => occupants?.has(o.xmppUser) ?? false)
         .map((o) => ({
           id: o.id,
           name: o.name,

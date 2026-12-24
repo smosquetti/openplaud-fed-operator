@@ -62,7 +62,7 @@ export function TransferDialog({ r, onClose }: { r: RoomState; onClose: () => vo
             </div>
           ) : cands.length === 0 ? (
             <p className="transfer-empty">
-              No other operators are subscribed to this room — there is nobody to transfer the call to yet.
+              No other operators are online right now — there is nobody to transfer the call to.
             </p>
           ) : (
             cands.map((c) => (
